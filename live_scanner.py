@@ -5,17 +5,19 @@ Trigger manually from GitHub Actions when you want to look for a play RIGHT NOW.
 
 Uses Yahoo Finance's free /v8/finance/chart endpoint (no API key needed) which
 returns 5-minute intraday bars with roughly 15-minute delay — that's plenty
-good enough to spot pullbacks and momentum in real time. This works AROUND
-the free Polygon/Massive tier limitation (which only serves end-of-day data).
+good enough to spot pullbacks. Yahoo delays these bars by about 15 minutes.
+This works around the free Polygon/Massive tier, which only serves end-of-day data.
 
 Same $20-contract budget constraint as the nightly scanner.
 Pushes to ntfy.sh when the NTFY_TOPIC environment variable/secret is set
 """
 
-import os, time, math, json, urllib.request
-from datetime import datetime, timedelta, timezone
+import os, time, urllib.request
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 import market_data
+import indicators
+import alerts as push_policy
 
 def _ascii(s):
     # ntfy Title header must be latin-1 safe. Strip fancy unicode (— ★ ⚡ etc.)
@@ -41,6 +43,8 @@ except Exception as e:
     print(f"scanner_quality unavailable: {e}")
     sq = None
 YAHOO_URL  = 'https://query1.finance.yahoo.com/v8/finance/chart/'
+ET = ZoneInfo('America/New_York')
+MAX_BAR_AGE_SEC = 30 * 60
 
 # Same budget-friendly watchlist as the nightly scanner
 WATCHLIST = [
@@ -100,18 +104,40 @@ def fetch_intraday(ticker):
 
 
 def calc_rsi(closes, period=14):
-    if len(closes) < period + 1:
-        return None
-    gains, losses = 0, 0
-    for i in range(len(closes) - period, len(closes)):
-        chg = closes[i] - closes[i-1]
-        if chg > 0: gains += chg
-        else: losses += abs(chg)
-    avg_g = gains / period
-    avg_l = losses / period
-    if avg_l == 0: return 100
-    rs = avg_g / avg_l
-    return round(100 - (100 / (1 + rs)))
+    return indicators.calc_rsi(closes, period)
+
+
+def _as_utc(now):
+    if now is None:
+        return datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError('Timezone required')
+    return now.astimezone(timezone.utc)
+
+
+def in_regular_session(now):
+    """Weekday 9:30–16:00 America/New_York, including daylight saving."""
+    local = _as_utc(now).astimezone(ET)
+    if local.weekday() >= 5:
+        return False
+    minutes = local.hour * 60 + local.minute
+    return 9 * 60 + 30 <= minutes < 16 * 60
+
+
+def in_scheduled_slot(now):
+    """10:15 and 14:15 ET, with a few minutes of slack, in both EST and EDT.
+
+    The workflow fires the UTC hour for each season. A run that lands outside
+    these windows is the extra daylight-saving hour, or a late runner, and
+    does not scan. Manual runs use in_regular_session instead.
+    """
+    local = _as_utc(now).astimezone(ET)
+    if local.weekday() >= 5:
+        return False
+    minutes = local.hour * 60 + local.minute
+    morning = 10 * 60 <= minutes < 11 * 60 + 10
+    afternoon = 14 * 60 <= minutes < 15 * 60 + 10
+    return morning or afternoon
 
 
 def est_contract_cost(price, atr_pct_val):
@@ -124,6 +150,23 @@ def analyze(ticker, bars, prev_close, now=None):
     if not bars or len(bars) < 20 or not prev_close:
         print(f"  [{ticker}] not enough intraday bars")
         return None
+    try:
+        now = _as_utc(now)
+    except ValueError:
+        print(f"  [{ticker}] timestamp needs a timezone")
+        return None
+    if not in_regular_session(now):
+        print(f"  [{ticker}] outside regular session")
+        return None
+    last_t = bars[-1].get('t')
+    try:
+        age = now.timestamp() - float(last_t)
+    except (TypeError, ValueError):
+        print(f"  [{ticker}] last bar has no time")
+        return None
+    if age < 0 or age > MAX_BAR_AGE_SEC:
+        print(f"  [{ticker}] last bar is {int(age)}s old; need a bar from the last 30 minutes")
+        return None
 
     price = bars[-1]['c']
     if price < STOCK_PRICE_MIN or price > STOCK_PRICE_MAX:
@@ -132,10 +175,13 @@ def analyze(ticker, bars, prev_close, now=None):
 
     change_pct = round(((price - prev_close) / prev_close) * 100, 2)
 
-    # Today's session only
-    local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo('America/New_York'))
+    # Today's regular session only. A quiet open does not borrow yesterday's range.
+    local = now.astimezone(ET)
     today_start = local.replace(hour=9, minute=30, second=0, microsecond=0).timestamp()
-    today_bars = [b for b in bars if b['t'] >= today_start] or bars[-40:]
+    today_bars = [b for b in bars if today_start <= b['t'] <= now.timestamp()]
+    if len(today_bars) < 3:
+        print(f"  [{ticker}] no bars in today's regular session")
+        return None
 
     day_high = max(b['h'] for b in today_bars)
     day_low  = min(b['l'] for b in today_bars)
@@ -243,11 +289,6 @@ def push_signal(sig):
     direction = sig['contract_type']
     title = f"[LIVE {direction}] {sig['ticker']} {sig['tier']} score {sig['score']}/100"
     est_ct = round(sig['entry_ask'] * 100, 2)
-    # Sell zone: 65% of the way from current to strike
-    if sig['trend'] == 'BULLISH':
-        sell_zone = round(sig['price'] + 0.65 * (sig['strike'] - sig['price']), 2)
-    else:
-        sell_zone = round(sig['price'] - 0.65 * (sig['price'] - sig['strike']), 2)
     body = (
         f"${sig['price']:.2f} ({sig['change_pct']:+.2f}% today)\n"
         f"Range: ${sig['day_low']:.2f} — ${sig['day_high']:.2f} "
@@ -255,9 +296,8 @@ def push_signal(sig):
         f"RSI(5m): {sig['rsi']} | vol: {sig['rel_vol']}x last hour\n"
         f"Buy {direction} strike ${sig['strike']:.2f} (quoted contract)\n"
         f"Expiry {sig['expiry']} | quoted ask ${est_ct}/contract\n"
-        f"SELL when stock hits ~${sell_zone:.2f} · stop -60%\n"
-        f"💡 Research only; partial exits require at least two contracts\n"
-        f"⚠ Live scan — verify contract price in broker."
+        f"{config.EXIT_RULE if config is not None else 'Sell the whole contract at +50% or -60%.'}\n"
+        f"Yahoo bars are about 15 minutes delayed. Verify the ask in the broker."
     )
     if not NTFY_TOPIC:
         print("No NTFY_TOPIC set; skipping push")
@@ -317,12 +357,22 @@ def _enrich_live(sig, regime):
 
 
 def main():
+    now = datetime.now(timezone.utc)
+    local = now.astimezone(ET)
     print(f"\n{'='*60}")
-    print(f"Live Scanner — {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+    print(f"Live Scanner — {local.strftime('%Y-%m-%d %H:%M %Z')}")
     print(f"Source: Yahoo Finance intraday (5m bars, ~15min delay)")
     print(f"Watchlist: {len(WATCHLIST)} tickers, ${STOCK_PRICE_MIN}-${STOCK_PRICE_MAX} band")
     print(f"Push threshold: score >= {NOTIFY_MIN_SCORE}")
+    print(f"Exit: whole contract +50% / -60%")
     print(f"{'='*60}\n")
+
+    if os.environ.get('LIVE_SCAN_SCHEDULED') == '1' and not in_scheduled_slot(now):
+        print("Scheduled run is outside the 10:15 and 14:15 ET windows. Not scanning.")
+        return
+    if not in_regular_session(now):
+        print("Outside regular session (9:30-16:00 America/New_York). Not scanning.")
+        return
 
     signals = []
     pushed = 0
@@ -353,9 +403,13 @@ def main():
             else:
                 ok = False
             signals.append(sig)
-            did_push = candidate_push and ok
+            block = push_policy.push_block_reason(sig) if ok else 'quality gate'
+            did_push = candidate_push and ok and block is None
+            if candidate_push and ok and block:
+                print(f"  [{ticker}] not texting: {block}")
             if did_push:
                 push_signal(sig)
+                push_policy.mark_pushed(sig)
                 pushed += 1
                 time.sleep(0.5)
             if log_signal is not None:

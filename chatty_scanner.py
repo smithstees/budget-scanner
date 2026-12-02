@@ -20,6 +20,7 @@ import os
 import time
 import requests
 import scanner_quality as sq
+import alerts as push_policy
 from datetime import datetime, timedelta
 
 try:
@@ -136,6 +137,10 @@ def analyze(ticker, meta):
 
     live_bar    = bars[-1]
     price       = live_bar["c"]
+    if not (config.STOCK_PRICE_MIN <= price <= config.STOCK_PRICE_MAX):
+        print(f"    {ticker} — ${price:.2f} outside "
+              f"${config.STOCK_PRICE_MIN:.0f}–${config.STOCK_PRICE_MAX:.0f}")
+        return None
 
     prev_close  = closed_bars[-1]["c"] if in_market else closed_bars[-2]["c"]
     if not in_market:
@@ -255,7 +260,7 @@ def format_signal(r):
         f"{r['ticker']} ({r['type']})  ${r['price']}  ({chg})  score {r['probability']}/100\n"
         f"  → {stars} · vol:{r['rel_vol']}x · ATR:{r['atr_pct']}%{sup}\n"
         f"  → {action}\n"
-        f"  SELL when stock hits ~${r['sell_zone']} · stop -60% on contract"
+        f"  {config.EXIT_RULE}"
     )
 
 
@@ -300,21 +305,18 @@ def main():
                 sig['sell_zone'] = round(sig['price'] + .65 * (sig['strike'] - sig['price']), 2)
             results.append(sig)
             print(f"${sig['price']} {sig['change_pct']}% — score {sig['probability']}/100 ✓")
+            block = None
+            if sig['eligible'] and sig.get('probability', 0) >= NOTIFY_MIN_PROB:
+                block = push_policy.push_block_reason(sig)
+                if block:
+                    print(f"    not texting {ticker}: {block}")
+            sig['will_push'] = bool(
+                sig['eligible'] and sig.get('probability', 0) >= NOTIFY_MIN_PROB
+                and not block and NTFY_TOPIC)
+            if sig['will_push']:
+                push_policy.mark_pushed(sig)
             if log_signal is not None:
-                # Normalize field names to shared schema
-                normalized = {
-                    'ticker':        sig.get('ticker'),
-                    'trend':         sig.get('trend'),
-                    'score':         sig.get('probability'),
-                    'price':         sig.get('price'),
-                    'strike':        sig.get('otm_strike'),
-                    'contract_type': 'CALL',
-                    'est_cost':      sig.get('est_cost'),
-                    'rel_vol':       sig.get('rel_vol'),
-                    'atr_pct':       sig.get('atr_pct'),
-                }
-                did_push = sig['eligible'] and sig.get('probability', 0) >= NOTIFY_MIN_PROB
-                log_signal('chatty', sig, pushed=did_push)
+                log_signal('chatty', sig, pushed=sig['will_push'])
         else:
             print("no setup")
         time.sleep(0.5)
@@ -324,7 +326,7 @@ def main():
     print(f"\n{'─'*60}")
     print(f"Setups found: {len(results)} / {len(TICKERS)}")
 
-    strong = [r for r in results if r.get("eligible") and r["probability"] >= NOTIFY_MIN_PROB]
+    strong = [r for r in results if r.get("will_push")]
 
     if not results:
         send_notification(
@@ -354,15 +356,15 @@ def main():
     )
 
     body = (
-        f"Runway options · sell into strength · -60% stop\n\n"
+        f"Runway options · whole-contract exit\n\n"
         f"{lines}\n\n"
         f"── RULES ──\n"
-        f"✅ Dip in band ({DIP_MIN*100:.1f}% to {DIP_MAX*100:.1f}%) ✓\n"
-        f"✅ Near support = better entry\n"
-        f"✅ CALL 3–5 strikes OTM, {EXPIRY_DAYS_MIN}–{EXPIRY_DAYS_MAX} days out (30+ = less theta bleed)\n"
-        f"✅ Contract ${CONTRACT_MIN}–${CONTRACT_MAX}/share (~${int(CONTRACT_MIN*100)}–${int(CONTRACT_MAX*100)})\n"
-        f"🚪 Exit: sell as stock approaches strike (65% of the way) OR -60% stop\n"
-        f"💡 Research candidate; scores are not win probabilities"
+        f"Dip in band ({DIP_MIN*100:.1f}% to {DIP_MAX*100:.1f}%)\n"
+        f"Near support = better entry\n"
+        f"CALL, {EXPIRY_DAYS_MIN}–{EXPIRY_DAYS_MAX} days out, quoted ask "
+        f"${CONTRACT_MIN}–${CONTRACT_MAX}/share\n"
+        f"{config.EXIT_RULE}\n"
+        f"Scores are not win probabilities."
     )
 
     send_notification(title, body, "high")

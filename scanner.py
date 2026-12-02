@@ -25,6 +25,8 @@ import os, time, math, json, urllib.request, urllib.parse
 from datetime import datetime, timedelta
 
 import config
+import indicators
+import alerts as push_policy
 try:
     import scanner_quality as sq
 except Exception as e:
@@ -67,19 +69,7 @@ def fetch_candles(ticker):
         return []
 
 def calc_rsi(bars, period=14):
-    if len(bars) < period + 1:
-        return None
-    closes = [b['c'] for b in bars]
-    gains, losses = 0, 0
-    for i in range(len(closes) - period, len(closes)):
-        chg = closes[i] - closes[i-1]
-        if chg > 0: gains += chg
-        else: losses += abs(chg)
-    avg_g = gains / period
-    avg_l = losses / period
-    if avg_l == 0: return 100
-    rs = avg_g / avg_l
-    return round(100 - (100 / (1 + rs)))
+    return indicators.calc_rsi([b['c'] for b in bars], period)
 
 def calc_bollinger(bars, period=20, mult=2):
     if len(bars) < period:
@@ -256,11 +246,6 @@ def push_signal(sig):
 
     ivr_info = f" IVR={sig['iv_rank']}" if sig.get('iv_rank') is not None else ""
 
-    # Delta-exit target: sell when stock is 65% of the way from current to strike
-    if sig['trend'] == 'BULLISH':
-        sell_zone = round(sig['price'] + 0.65 * (strike - sig['price']), 2)
-    else:
-        sell_zone = round(sig['price'] - 0.65 * (sig['price'] - strike), 2)
     body = (
         f"${sig['price']:.2f} ({'+' if sig['chg']>0 else ''}{sig['chg']:.2f}%)\n"
         f"Signal: {sig['trend']} | RSI: {sig['rsi']} | Vol: {sig['rel_vol']}x"
@@ -268,8 +253,7 @@ def push_signal(sig):
         f"ATR: {sig['atr_pct']}%\n"
         f"Buy {sig['contract_type']} strike ${strike:.2f}{delta_info}{iv_info}{oi_info}\n"
         f"Expiry {expiry} | est ~${est_contract}/contract\n"
-        f"SELL when stock hits ~${sell_zone:.2f} (likely +80-200% gain)\n"
-        f"Stop: -60% on contract"
+        f"{config.EXIT_RULE}"
     )
 
     if not NTFY_TOPIC:
@@ -346,7 +330,7 @@ def enrich_and_filter(sig, regime, verbose=True):
 
 def main():
     print(f"\n{'='*50}")
-    print(f"Nightly Scanner -- {datetime.now().strftime('%Y-%m-%d %H:%M ET')}")
+    print(f"Nightly Scanner -- {datetime.now().strftime('%Y-%m-%d %H:%M UTC')}")
     print(f"Tickers: {len(WATCHLIST)} | Delay: {DELAY}s | Free tier")
     print(f"Stock band: ${STOCK_PRICE_MIN}-${STOCK_PRICE_MAX} | Push threshold: score>={NOTIFY_MIN_SCORE}")
     if sq is not None:
@@ -409,7 +393,14 @@ def main():
                 should_push = False
 
         if should_push:
+            block = push_policy.push_block_reason(sig)
+            if block:
+                sig.setdefault('quality_blocks', []).append(block)
+                print(f"  [{sig['ticker']}] not texting: {block}")
+                should_push = False
+        if should_push:
             push_signal(sig)
+            push_policy.mark_pushed(sig)
             pushed += 1
             time.sleep(2)
 

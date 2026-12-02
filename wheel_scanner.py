@@ -22,7 +22,7 @@ Pushes to ntfy.sh when the NTFY_TOPIC environment variable/secret is set
 """
 
 import os, time, math, json, urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 def _ascii(s):
     # ntfy Title header must be latin-1 safe. Strip fancy unicode.
@@ -37,6 +37,8 @@ try:
 except Exception:
     NTFY_TOPIC = (os.environ.get('NTFY_TOPIC') or '').strip()
 import scanner_quality as sq
+import indicators
+import alerts as push_policy
 YAHOO_URL  = 'https://query1.finance.yahoo.com/v8/finance/chart/'
 
 # Stocks that make reasonable wheel candidates: sub-$10 (so 100 shares
@@ -51,9 +53,10 @@ WHEEL_WATCHLIST = [
   'CIFR','WULF','XPEV','LI',
 ]
 
-# Max collateral you'd want to lock up per position (100 shares * price)
-MAX_COLLATERAL = 1000  # so max stock price = $10
-MIN_PRICE      = 2.00
+# A secured put locks strike x 100. Default cap fits about a $250 account.
+# Override with WHEEL_MAX_COLLATERAL if the account is larger.
+MAX_COLLATERAL = config.WHEEL_MAX_COLLATERAL
+MIN_PRICE      = config.STOCK_PRICE_MIN
 MAX_PRICE      = MAX_COLLATERAL / 100
 
 # Only flag when the CSP would collect at least this premium (annualized)
@@ -96,17 +99,7 @@ def fetch_daily(ticker, days=45):
 
 
 def calc_rsi(closes, period=14):
-    if len(closes) < period + 1:
-        return None
-    g, l = 0, 0
-    for i in range(len(closes) - period, len(closes)):
-        c = closes[i] - closes[i-1]
-        if c > 0: g += c
-        else:     l += abs(c)
-    ag, al = g / period, l / period
-    if al == 0: return 100
-    rs = ag / al
-    return round(100 - (100 / (1 + rs)))
+    return indicators.calc_rsi(closes, period)
 
 
 def analyze(ticker):
@@ -116,8 +109,11 @@ def analyze(ticker):
         return None
 
     price = bars[-1]['c']
-    if price < MIN_PRICE or price > MAX_PRICE:
-        print(f"  [{ticker}] ${price:.2f} outside ${MIN_PRICE:.2f}-${MAX_PRICE:.2f} band")
+    cap = config.WHEEL_MAX_COLLATERAL
+    max_price = cap / 100
+    if price < config.STOCK_PRICE_MIN or price > max_price:
+        print(f"  [{ticker}] ${price:.2f} outside ${config.STOCK_PRICE_MIN:.2f}-${max_price:.2f} "
+              f"(collateral cap ${cap:.0f})")
         return None
 
     closes = [b['c'] for b in bars]
@@ -165,7 +161,7 @@ def analyze(ticker):
         mid = (opt['bid'] + opt['ask']) / 2
         entry = dict(opt, spread_pct=(opt['ask']-opt['bid'])/mid if mid > 0 else 1)
         if (not opt['is_call'] and 30 <= days <= 45 and 0 < opt['strike'] < price
-                and opt['strike'] * 100 <= MAX_COLLATERAL and sq.is_liquid(entry)):
+                and opt['strike'] * 100 <= cap and sq.is_liquid(entry)):
             eligible.append((abs(opt['strike'] / price - .93), opt, days))
     if not eligible:
         return None
@@ -225,7 +221,7 @@ def analyze(ticker):
 def push(title, body, priority='default'):
     if not NTFY_TOPIC:
         print("No NTFY_TOPIC set; skipping push")
-        return
+        return False
     try:
         req = urllib.request.Request(
             f"https://ntfy.sh/{NTFY_TOPIC}",
@@ -239,15 +235,19 @@ def push(title, body, priority='default'):
             method='POST',
         )
         with urllib.request.urlopen(req, timeout=10): pass
+        return True
     except Exception as e:
         print(f"push err: {e}")
+        return False
 
 
 def main():
     print(f"\n{'='*60}")
     print(f"Wheel / Cash-Secured Put Scanner")
     print(f"{datetime.now().strftime('%Y-%m-%d %H:%M')}")
-    print(f"Watchlist: {len(WHEEL_WATCHLIST)} tickers · budget: <${MAX_PRICE:.2f}/share")
+    print(f"Watchlist: {len(WHEEL_WATCHLIST)} tickers · stock at or under ${MAX_PRICE:.2f}")
+    print(f"Collateral cap: ${config.WHEEL_MAX_COLLATERAL:.0f} "
+          f"(about a ${config.ACCOUNT_SIZE:.0f} account). A put locks strike x 100.")
     print(f"Min annual yield: {MIN_ANNUAL_YIELD*100:.0f}%")
     print(f"{'='*60}\n")
 
@@ -262,31 +262,33 @@ def main():
         r = analyze(t)
         if r:
             results.append(r)
-            if log_signal is not None:
-                normalized = {
-                    'ticker':        r.get('ticker'),
-                    'trend':         'WHEEL',
-                    'score':         r.get('score'),
-                    'price':         r.get('price'),
-                    'strike':        r.get('strike'),
-                    'contract_type': 'PUT_SELL',
-                    'est_cost':      r.get('premium_share'),
-                    'rsi':           r.get('rsi'),
-                }
-                log_signal('wheel', normalized, pushed=(r.get('tier') == 'STRONG'))
         time.sleep(0.3)
 
     results.sort(key=lambda r: r['score'], reverse=True)
+    sendable = []
+    for r in results:
+        block = push_policy.push_block_reason(r, kind='wheel')
+        if block:
+            print(f"  [{r['ticker']}] not texting: {block}")
+            continue
+        sendable.append(r)
 
-    if not results:
-        push("Wheel Scan — no CSP setups",
-             "No stocks meet the wheel criteria today. "
-             "Market may need to sell off a bit for premiums to be worthwhile.",
-             priority='low')
+    if not sendable:
+        if not results:
+            push("Wheel Scan — no CSP setups",
+                 f"No put fits a ${config.WHEEL_MAX_COLLATERAL:.0f} collateral cap "
+                 f"(strike x 100). Most names need more cash than a "
+                 f"${config.ACCOUNT_SIZE:.0f} account. Set WHEEL_MAX_COLLATERAL to raise it.",
+                 priority='low')
+        if log_signal is not None:
+            for r in results:
+                log_signal('wheel', dict(r, trend='WHEEL', contract_type='PUT_SELL',
+                                         est_cost=r.get('premium_share')), pushed=False)
+        print(f"Done. {len(results)} candidates, 0 texted.")
         return
 
     # Build push body
-    top = results[:5]
+    top = sendable[:5]
     lines = []
     for r in top:
         marker = "⭐" if r['tier'] == 'STRONG' else "·"
@@ -309,15 +311,25 @@ def main():
         "✓ Stock stays above strike → keep premium, put expires worthless\n"
         "✓ Stock drops below strike → you're assigned 100 shares at strike\n"
         "  (which is below today's price · net cost even lower with premium)\n\n"
-        "Research only. Assignment can create large stock losses; collected premium is not profit."
+        "Research only. Assignment can create large stock losses; collected premium is not profit.\n"
+        f"Collateral shown is capped at ${config.WHEEL_MAX_COLLATERAL:.0f}."
     )
 
-    strong = [r for r in results if r['tier'] == 'STRONG']
+    strong = [r for r in top if r['tier'] == 'STRONG']
     title = f"Wheel: {len(strong)} strong CSP idea(s)" if strong else f"Wheel: {len(top)} CSP ideas"
-    push(title, body, priority='default' if strong else 'low')
+    sent = push(title, body, priority='default' if strong else 'low')
+    if log_signal is not None:
+        chosen = {id(r) for r in top} if sent else set()
+        for r in results:
+            log_signal('wheel', dict(r, trend='WHEEL', contract_type='PUT_SELL',
+                                     est_cost=r.get('premium_share')),
+                       pushed=sent and id(r) in chosen)
+    if sent:
+        for r in top:
+            push_policy.mark_pushed(r)
 
     print(f"\n{'='*60}")
-    print(f"Done. {len(results)} candidates ({len(strong)} strong).")
+    print(f"Done. {len(results)} candidates, {len(top)} texted.")
     print(f"{'='*60}\n")
 
 

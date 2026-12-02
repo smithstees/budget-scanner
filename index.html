@@ -353,11 +353,8 @@ function doGet(e) {
       <div class="head">📖 Runway Options Strategy</div>
       Buy CALLs/PUTs <strong>30–45 days out</strong>, <strong>3–5 strikes OTM</strong>. Research hypothesis; no validated win probability.
       <br><br>
-      <strong>Exit rule:</strong> Sell when stock is ~65% of the way to your strike (does not imply a particular option return).
+      <strong>Exit rule:</strong> Sell the whole contract if it is up 50% from your entry, or down 60%. That is one full exit, not a half sale. A stop cannot guarantee its price.
       <br>
-      <strong>Take HALF off at +50%</strong> — requires at least two contracts; remaining contracts still carry risk.
-      <br><br>
-      <strong>Stop:</strong> −60% on the contract, a stop cannot guarantee its execution price.
     </div>
     <div class="empty">
       <div style="font-size: 42px;">📱</div>
@@ -405,15 +402,59 @@ const FILTERS_WHEEL = [
   { id: 'good',    label: 'Best yield (50+)', min: 50 },
   { id: 'strong',  label: 'Strong only (65+)', min: 65 },
   { id: 'all',     label: 'All ideas',        min: 0  },
-  { id: 'cheap',   label: 'Under $500 col',   min: 0, maxCollateral: 500 }
+  { id: 'cheap',   label: 'Collateral ≤ $250', min: 0, maxCollateral: 250 }
 ];
 let activeTab = 'options';
 let activeFilter = { options: 'good', wheel: 'good' };
 
 const STOCK_MIN = 2.0;
 const STOCK_MAX_OPTIONS = 15.0;
-const STOCK_MAX_WHEEL   = 10.0;
+const WHEEL_MAX_COLLATERAL = 250; // config.py default; strike x 100
+const STOCK_MAX_WHEEL   = WHEEL_MAX_COLLATERAL / 100;
 const MIN_ANNUAL_YIELD  = 0.15;
+const MAX_BAR_AGE_SEC = 30 * 60;
+
+function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
+function nyParts(now) {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  });
+  const parts = {};
+  fmt.formatToParts(now).forEach(p => { parts[p.type] = p.value; });
+  let hour = Number(parts.hour);
+  if (hour === 24) hour = 0;
+  return {
+    weekday: parts.weekday,
+    year: Number(parts.year), month: Number(parts.month), day: Number(parts.day),
+    hour, minute: Number(parts.minute)
+  };
+}
+
+function inRegularSession(now) {
+  const p = nyParts(now);
+  if (p.weekday === 'Sat' || p.weekday === 'Sun') return false;
+  const mins = p.hour * 60 + p.minute;
+  return mins >= 9 * 60 + 30 && mins < 16 * 60;
+}
+
+function nySessionOpenUnix(now) {
+  const p = nyParts(now);
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  });
+  for (const utcHour of [13, 14]) {
+    const guess = Date.UTC(p.year, p.month - 1, p.day, utcHour, 30, 0);
+    const shown = {};
+    fmt.formatToParts(new Date(guess)).forEach(part => { shown[part.type] = part.value; });
+    let hour = Number(shown.hour);
+    if (hour === 24) hour = 0;
+    if (hour === 9 && Number(shown.minute) === 30) return Math.floor(guess / 1000);
+  }
+  return null;
+}
 
 // CORS-friendly Yahoo chart proxies (fallback chain)
 const YAHOO_PROXIES = [
@@ -461,13 +502,25 @@ function renderChips() {
 async function fetchYahoo(ticker, opts) {
   let lastErr;
   for (const buildUrl of YAHOO_PROXIES) {
-    try {
-      const url = buildUrl(ticker, opts);
-      const r = await fetch(url, { method: 'GET' });
-      if (!r.ok) { lastErr = 'HTTP ' + r.status; continue; }
-      const data = await r.json();
-      if (data && data.chart && data.chart.result) return data;
-    } catch (e) { lastErr = e.message; }
+    let wait = 1000;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const url = buildUrl(ticker, opts);
+        const r = await fetch(url, { method: 'GET' });
+        if (r.status === 429 || r.status >= 500) {
+          const retryAfter = Number(r.headers.get('Retry-After'));
+          const delay = Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(retryAfter * 1000, 30000) : wait;
+          await sleep(delay);
+          wait = Math.min(wait * 2, 30000);
+          lastErr = 'HTTP ' + r.status;
+          continue;
+        }
+        if (!r.ok) { lastErr = 'HTTP ' + r.status; break; }
+        const data = await r.json();
+        if (data && data.chart && data.chart.result) return data;
+      } catch (e) { lastErr = e.message; break; }
+    }
   }
   throw new Error(lastErr || 'all proxies failed');
 }
@@ -501,9 +554,10 @@ function calcRSI(closes, period = 14) {
     const c = closes[i] - closes[i-1];
     if (c > 0) g += c; else l += Math.abs(c);
   }
-  const ag = g / period, al = l / period;
-  if (al === 0) return 100;
-  const rs = ag / al;
+  if (g === 0 && l === 0) return 50;
+  if (l === 0) return 100;
+  if (g === 0) return 0;
+  const rs = (g / period) / (l / period);
   return Math.round(100 - (100 / (1 + rs)));
 }
 
@@ -522,13 +576,19 @@ function estOptionCost(price, atrPct) {
 }
 
 // ── Options mode: intraday scan ────────────────────────────────────────────
-function analyzeOptions(ticker, bars, prevClose) {
+function analyzeOptions(ticker, bars, prevClose, now = new Date()) {
   if (!bars || bars.length < 20 || !prevClose) return null;
+  if (!inRegularSession(now)) return null;
+  const lastT = bars[bars.length - 1].t;
+  const age = now.getTime() / 1000 - lastT;
+  if (!(age >= 0 && age <= MAX_BAR_AGE_SEC)) return null;
   const price = bars[bars.length - 1].c;
   if (price < STOCK_MIN || price > STOCK_MAX_OPTIONS) return null;
 
   const changePct = Math.round(((price - prevClose) / prevClose) * 10000) / 100;
-  const dayBars = bars.slice(-40);
+  const open = nySessionOpenUnix(now);
+  const dayBars = open == null ? [] : bars.filter(b => b.t >= open && b.t <= now.getTime() / 1000);
+  if (dayBars.length < 3) return null;
   const dayHigh = Math.max(...dayBars.map(b => b.h));
   const dayLow  = Math.min(...dayBars.map(b => b.l));
 
@@ -590,13 +650,10 @@ function analyzeOptions(ticker, bars, prevClose) {
   }
   const tier = score >= 65 ? 'STRONG' : score >= 45 ? 'MODERATE' : 'WEAK';
   const estCost = estOptionCost(price, atrPct);
-  const sellZone = trend === 'BULLISH'
-    ? Math.round((price + 0.65 * (strike - price)) * 100) / 100
-    : Math.round((price - 0.65 * (price - strike)) * 100) / 100;
   return {
     ticker, price, changePct, trend, score, tier,
     rsi, relVol, atrPct, dayPos, dayHigh, dayLow,
-    contractType: ctype, strike, estCost, sellZone
+    contractType: ctype, strike, estCost
   };
 }
 
@@ -631,7 +688,7 @@ function analyzeWheel(ticker, bars) {
   const step = price < 10 ? 0.50 : 1.00;
   let strike = Math.floor((price * 0.93) / step) * step;
   strike = Math.round(strike * 100) / 100;
-  if (strike < STOCK_MIN) return null;
+  if (strike < STOCK_MIN || strike * 100 > WHEEL_MAX_COLLATERAL) return null;
 
   const otmPct = (price - strike) / price;
   const days = 30;
@@ -740,10 +797,10 @@ function renderOptionCard(s) {
         <div>Est: <span class="est">~$${estContract}/contract</span> · OI &gt; 50</div>
         <div style="margin-top:6px; color:#7d8ba0; font-size:11.5px;">${guidance}</div>
         <div style="margin-top:6px; color:#e8ecf3; font-size:12px;">
-          <strong>SELL when stock hits ~$${s.sellZone.toFixed(2)}</strong> (typically +80–200% gain)
+          Sell the whole contract if it is up 50% from your entry, or down 60%. One contract is the full exit.
         </div>
         <div style="margin-top:4px; color:#7d8ba0; font-size:11.5px;">
-          💡 Partial exits require 2+ contracts; +50% is a research target · <span class="warn">Stop: −60%</span>
+          Estimated premium only. Verify the ask. A stop cannot guarantee its price.
         </div>
       </div>
     </div>`;
@@ -783,9 +840,9 @@ function renderWheelCard(s) {
       <div class="action">
         <div class="label">In Robinhood</div>
         <div><strong>Sell to Open</strong> 1 PUT contract, strike <strong>$${s.strike.toFixed(2)}</strong>, ~${s.days} days out</div>
-        <div>Collect <span class="est">~$${s.premContract}</span> premium · Locks <strong>$${s.collateral}</strong> collateral</div>
+        <div>Estimated premium <span class="est">~$${s.premContract}</span> (not a quoted bid) · Locks <strong>$${s.collateral}</strong> collateral</div>
         <div style="margin-top:6px; color:#7d8ba0; font-size:11.5px;">
-          ${s.annYieldPct}% annualized on collateral if stock stays above $${s.strike.toFixed(2)}.
+          Estimated ${s.annYieldPct}% of collateral annualized if the stock stays above $${s.strike.toFixed(2)}. This is not a quoted return.
         </div>
         <div style="margin-top:6px; color:#e8ecf3; font-size:12px;">
           If stock drops below $${s.strike.toFixed(2)}: you buy 100 shares at that price (net cost ≈ $${(s.strike - s.premShare).toFixed(2)} after premium).
@@ -800,6 +857,10 @@ function renderWheelCard(s) {
 // ── Main scan loop ─────────────────────────────────────────────────────────
 async function runScan() {
   const btn = $('scanBtn');
+  if (activeTab === 'options' && !inRegularSession(new Date())) {
+    setStatus('US market is closed (9:30–16:00 ET). No new options signal outside the session.', 'warn');
+    return;
+  }
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span>Scanning';
   setStatus('<span class="spinner"></span>Fetching data…');
@@ -818,6 +879,7 @@ async function runScan() {
   const BATCH = 4;
   for (let i = 0; i < total; i += BATCH) {
     const batch = list.slice(i, i + BATCH);
+    await sleep(400);
     await Promise.all(batch.map(async (t) => {
       try {
         const data = await fetchYahoo(t, opts);
@@ -874,7 +936,7 @@ document.querySelectorAll('.tab').forEach(el => {
             <div style="font-size: 42px;">💰</div>
             <h2>Wheel scanner ready</h2>
             <p>Tap "Scan" to find CSP ideas.</p>
-            <div class="hint">Looks at stocks under $10 near recent support where selling a 30-day put pays &gt;15% annualized on locked collateral.</div>
+            <div class="hint">Collateral is capped at $250 (strike × 100) so a secured put fits a small account. The premium on this page is estimated from stock volatility, not a quoted bid.</div>
           </div>`;
       } else {
         res.innerHTML = `
@@ -882,11 +944,8 @@ document.querySelectorAll('.tab').forEach(el => {
             <div class="head">📖 Runway Options Strategy</div>
             Buy CALLs/PUTs <strong>30–45 days out</strong>, <strong>3–5 strikes OTM</strong>. Research hypothesis; no validated win probability.
             <br><br>
-            <strong>Exit rule:</strong> Sell when stock is ~65% of the way to your strike (does not imply a particular option return).
+            <strong>Exit rule:</strong> Sell the whole contract if it is up 50% from your entry, or down 60%. That is one full exit, not a half sale. A stop cannot guarantee its price.
             <br>
-            <strong>Take HALF off at +50%</strong> — requires at least two contracts; remaining contracts still carry risk.
-            <br><br>
-            <strong>Stop:</strong> −60% on the contract, a stop cannot guarantee its execution price.
           </div>
           <div class="empty">
             <div style="font-size: 42px;">📱</div>
@@ -903,18 +962,9 @@ $('tickerCount').textContent = currentWatchlist().length;
 renderChips();
 $('scanBtn').addEventListener('click', runScan);
 
-// Auto-scan if opened during market hours (options tab only)
+// Auto-scan if opened during the regular New York session (options tab only)
 (function maybeAutoScan() {
-  const now = new Date();
-  const day = now.getUTCDay();
-  if (day === 0 || day === 6) return;
-  try {
-    const et = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }));
-    const mins = et.getHours() * 60 + et.getMinutes();
-    if (mins >= 9*60 + 30 && mins < 16*60) {
-      setTimeout(runScan, 400);
-    }
-  } catch (e) {}
+  if (inRegularSession(new Date())) setTimeout(runScan, 400);
 })();
 </script>
 

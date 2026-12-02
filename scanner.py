@@ -4,7 +4,7 @@ Nightly Options Scanner — End of Day
 Uses Massive.com (Polygon) free tier (/v2/aggs only)
 Scoring: RSI + Bollinger Bands + Volume + 3-Candle Confirm
 Target: contracts $0.10-$0.30/share ($10-$30/contract), 30-45 day expiry
-Pushes to ntfy.sh topic: ragebudgetopt
+Pushes to ntfy.sh when the NTFY_TOPIC environment variable/secret is set
 
 REVISIONS v4 (2026-07-06):
 - Strategy shift: recommend 30-45 day expiries, 3-5 strikes OTM ("runway options")
@@ -272,6 +272,10 @@ def push_signal(sig):
         f"Stop: -60% on contract"
     )
 
+    if not NTFY_TOPIC:
+        print("No NTFY_TOPIC set; skipping push")
+        return
+
     try:
         data = body.encode('utf-8')
         req = urllib.request.Request(
@@ -292,6 +296,9 @@ def push_signal(sig):
         print(f"  Push error: {e}")
 
 def push_summary(signals, pushed_count):
+    if not NTFY_TOPIC:
+        print("No NTFY_TOPIC set; skipping push")
+        return
     if not signals:
         try:
             data = "No setups met scoring threshold tonight. Try again tomorrow.".encode('utf-8')

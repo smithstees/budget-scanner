@@ -18,7 +18,7 @@ The strategy in plain English:
 Uses Yahoo Finance intraday (no API key). Trigger from GitHub Actions
 manually or on a Sunday-evening schedule.
 
-Pushes to ntfy.sh topic: ragebudgetopt
+Pushes to ntfy.sh when the NTFY_TOPIC environment variable/secret is set
 """
 
 import os, time, math, json, urllib.request
@@ -35,7 +35,7 @@ try:
     import config
     NTFY_TOPIC = config.NTFY_TOPIC
 except Exception:
-    NTFY_TOPIC = os.environ.get('NTFY_TOPIC', 'ragebudgetopt')
+    NTFY_TOPIC = (os.environ.get('NTFY_TOPIC') or '').strip()
 import scanner_quality as sq
 YAHOO_URL  = 'https://query1.finance.yahoo.com/v8/finance/chart/'
 
@@ -223,6 +223,9 @@ def analyze(ticker):
 
 
 def push(title, body, priority='default'):
+    if not NTFY_TOPIC:
+        print("No NTFY_TOPIC set; skipping push")
+        return
     try:
         req = urllib.request.Request(
             f"https://ntfy.sh/{NTFY_TOPIC}",

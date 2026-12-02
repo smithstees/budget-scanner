@@ -9,7 +9,7 @@ good enough to spot pullbacks and momentum in real time. This works AROUND
 the free Polygon/Massive tier limitation (which only serves end-of-day data).
 
 Same $20-contract budget constraint as the nightly scanner.
-Pushes to ntfy.sh topic: ragebudgetopt
+Pushes to ntfy.sh when the NTFY_TOPIC environment variable/secret is set
 """
 
 import os, time, math, json, urllib.request
@@ -31,7 +31,7 @@ try:
     _CFG_MAX = config.STOCK_PRICE_MAX
 except Exception:
     config = None
-    NTFY_TOPIC = os.environ.get('NTFY_TOPIC', 'ragebudgetopt')
+    NTFY_TOPIC = (os.environ.get('NTFY_TOPIC') or '').strip()
     _CFG_MIN = 2.0
     _CFG_MAX = 15.0
 
@@ -259,6 +259,9 @@ def push_signal(sig):
         f"💡 Research only; partial exits require at least two contracts\n"
         f"⚠ Live scan — verify contract price in broker."
     )
+    if not NTFY_TOPIC:
+        print("No NTFY_TOPIC set; skipping push")
+        return
     try:
         data = body.encode('utf-8')
         req = urllib.request.Request(
@@ -287,6 +290,9 @@ def push_summary(signals, pushed):
         top = ", ".join(s['ticker'] for s in signals[:5])
         msg = f"Scanned {len(WATCHLIST)} tickers | {total} setups | {pushed} pushed (score>={NOTIFY_MIN_SCORE})\nTop: {top}"
         title = f"Live Scan Done — {pushed} pushed"
+    if not NTFY_TOPIC:
+        print("No NTFY_TOPIC set; skipping push")
+        return
     try:
         req = urllib.request.Request(
             f"https://ntfy.sh/{NTFY_TOPIC}",

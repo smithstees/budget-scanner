@@ -2,7 +2,7 @@
 Chatty Morning Scanner - chatty_scanner.py
 Runs at 10:30 AM ET via GitHub Actions
 Checks SNAP, F, JBLU (+ IWM optional) for options setups
-Sends notifications to ntfy.sh topic: ragebudgetopt
+Sends notifications to ntfy.sh when the NTFY_TOPIC environment variable/secret is set
 
 v4 CHANGES (2026-07-06):
 - Strategy shift to "runway options": 30-45 day expiries, 3-5 strikes OTM
@@ -34,7 +34,7 @@ try:
     import config
     NTFY_TOPIC  = config.NTFY_TOPIC
 except Exception:
-    NTFY_TOPIC  = os.environ.get("NTFY_TOPIC", "ragebudgetopt")
+    NTFY_TOPIC  = (os.environ.get("NTFY_TOPIC") or "").strip()
 BASE_URL    = "https://api.massive.com"
 
 # Tickers per Chatty parameters
@@ -223,7 +223,7 @@ def _ascii(s):
 
 def send_notification(title, body, priority="high"):
     if not NTFY_TOPIC:
-        print("No NTFY_TOPIC set")
+        print("No NTFY_TOPIC set; skipping push")
         return
     try:
         requests.post(

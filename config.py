@@ -6,7 +6,7 @@ here is scanner-specific behavior (e.g. wheel-only settings live in
 wheel_scanner.py).
 
 Environment variable overrides (all optional):
-    NTFY_TOPIC          — override phone push topic
+    NTFY_TOPIC          — phone push topic (required for pushes; skipped if unset)
     NOTIFY_MIN_SCORE    — override push threshold (int)
     STOCK_PRICE_MIN     — override lower price band ($)
     STOCK_PRICE_MAX     — override upper price band ($)
@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 
 # ── Alerting ───────────────────────────────────────────────────────
-NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "ragebudgetopt")
+NTFY_TOPIC = (os.environ.get("NTFY_TOPIC") or "").strip()
 
 # ── Price/budget band ──────────────────────────────────────────────
 # Below $2 = often delisted / illiquid options

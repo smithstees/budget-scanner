@@ -10,6 +10,8 @@ Environment variable overrides (all optional):
     NOTIFY_MIN_SCORE    — override push threshold (int)
     STOCK_PRICE_MIN     — override lower price band ($)
     STOCK_PRICE_MAX     — override upper price band ($)
+    WHEEL_MAX_COLLATERAL — cash a secured put may lock (default $250)
+    ACCOUNT_SIZE        — account the wheel cap is sized for
     Quality eligibility is enforced; unknown data does not bypass checks.
 """
 from __future__ import annotations
@@ -28,9 +30,22 @@ STOCK_PRICE_MAX = float(os.environ.get("STOCK_PRICE_MAX", "15.0"))
 EXPIRY_DAYS_MIN = 30
 EXPIRY_DAYS_MAX = 45
 CONTRACT_MIN    = 0.10  # $ per share
-CONTRACT_MAX    = 0.30  # $ per share
+CONTRACT_MAX    = 0.30  # $ per share ($30/contract before fees)
 TARGET_DELTA_MIN = 0.25
 TARGET_DELTA_MAX = 0.35
+
+# Whole-contract exits. paper_trial target_multiplier 1.5 and stop_multiplier
+# 0.4 are these same percents on the option price. One contract is the exit.
+TARGET_RETURN = 0.50
+STOP_LOSS = 0.60
+EXIT_RULE = (
+    "Sell the whole contract if it is up 50% from your entry, or down 60%. "
+    "That is one full exit, not a half sale."
+)
+
+# A cash-secured put locks strike x 100. The default fits about a $250 account.
+ACCOUNT_SIZE = float(os.environ.get("ACCOUNT_SIZE", "250"))
+WHEEL_MAX_COLLATERAL = float(os.environ.get("WHEEL_MAX_COLLATERAL", "250"))
 
 # ── Alerts thresholds ──────────────────────────────────────────────
 # Nightly: 60. Live (intraday): 55. Chatty: 55. Wheel: 65 for STRONG.

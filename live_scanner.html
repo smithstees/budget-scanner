@@ -110,7 +110,7 @@ body { min-height: 100vh; padding: 0 0 20px; }
 <div class="header">
   <div>
     <h1>LIVE SCANNER</h1>
-    <p>3-candle confirm · $0.05–$0.25/share · find contract in broker</p>
+    <p>Daily candles · $2–$15 stocks · whole contract +50% / −60%</p>
   </div>
   <div class="badge" id="badge">DEMO</div>
 </div>
@@ -171,10 +171,11 @@ body { min-height: 100vh; padding: 0 0 20px; }
     <div class="settings-box">
       <div class="prow"><span class="pname">Data used</span><span class="pval g">Candles only (free tier)</span></div>
       <div class="prow"><span class="pname">Contract budget</span><span class="pval">$15–25/contract</span></div>
-      <div class="prow"><span class="pname">Contract price range</span><span class="pval g">$0.05–$0.25/share</span></div>
-      <div class="prow"><span class="pname">Profit target</span><span class="pval">+50%</span></div>
-      <div class="prow"><span class="pname">Stop loss</span><span class="pval">-50%</span></div>
-      <div class="prow"><span class="pname">Expiry window</span><span class="pval">2–4 weeks</span></div>
+      <div class="prow"><span class="pname">Stock price</span><span class="pval g">$2–$15</span></div>
+      <div class="prow"><span class="pname">Contract price range</span><span class="pval g">$0.10–$0.30/share</span></div>
+      <div class="prow"><span class="pname">Profit target</span><span class="pval">+50% whole contract</span></div>
+      <div class="prow"><span class="pname">Stop loss</span><span class="pval">−60% whole contract</span></div>
+      <div class="prow"><span class="pname">Expiry window</span><span class="pval">30–45 days</span></div>
       <div class="prow"><span class="pname">Signal method</span><span class="pval">3-candle confirm</span></div>
       <div class="prow"><span class="pname">Tickers scanned</span><span class="pval">70</span></div>
     </div>
@@ -187,9 +188,10 @@ body { min-height: 100vh; padding: 0 0 20px; }
         1. Run scan → find a ★ 65%+ signal<br>
         2. Note the ticker + direction (BULL / BEAR)<br>
         3. Open your broker → go to that ticker's options chain<br>
-        4. Pick a CALL (bull) or PUT (bear) expiring 2–4 weeks out<br>
-        5. Find a contract priced $0.05–$0.25/share (= $5–$25/contract)<br>
-        6. Check open interest &gt; 50 before entering
+        4. Pick a CALL (bull) or PUT (bear) expiring 30–45 days out<br>
+        5. Find a contract priced $0.10–$0.30/share (= $10–$30/contract)<br>
+        6. Sell the whole contract at +50% or −60%. Do not split one contract<br>
+        7. Check open interest &gt; 100 before entering
       </div>
     </div>
   </div>
@@ -214,6 +216,30 @@ body { min-height: 100vh; padding: 0 0 20px; }
 
 <script>
 const BASE = 'https://api.massive.com';
+const PRICE_MIN = 2;
+const PRICE_MAX = 15;
+const PACE_MS = 13000; // free tier is about 5 calls a minute
+
+function sleep(ms) { return new Promise(function(resolve){ setTimeout(resolve, ms); }); }
+
+function nyClock(now) {
+  var fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  });
+  var parts = {};
+  fmt.formatToParts(now).forEach(function(p){ parts[p.type] = p.value; });
+  var hour = Number(parts.hour);
+  if (hour === 24) hour = 0;
+  return { weekday: parts.weekday, hour: hour, minute: Number(parts.minute) };
+}
+
+function marketHours(now) {
+  var clock = nyClock(now);
+  if (clock.weekday === 'Sat' || clock.weekday === 'Sun') return false;
+  var mins = clock.hour * 60 + clock.minute;
+  return mins >= 9 * 60 + 30 && mins < 16 * 60;
+}
 
 const WATCHLIST = [
   "SNDL","SOFI","VALE","ITUB","BBD","GRAB","MARA","RIOT","CLSK","WULF",
@@ -231,7 +257,7 @@ let results = [], filter = 'all', scanLog = [];
 window.onload = function() {
   if (apiKey) {
     document.getElementById('badge').className = 'badge live';
-    document.getElementById('badge').textContent = 'LIVE';
+    document.getElementById('badge').textContent = 'KEY';
     document.getElementById('keyOk').style.display = 'block';
     document.getElementById('keyInput').placeholder = '✓ Key saved — paste new to update';
   }
@@ -250,7 +276,7 @@ function saveKey() {
   if (v.length > 8) {
     apiKey = v; localStorage.setItem('poly_key', v);
     document.getElementById('badge').className = 'badge live';
-    document.getElementById('badge').textContent = 'LIVE';
+    document.getElementById('badge').textContent = 'KEY';
     document.getElementById('keyOk').style.display = 'block';
     document.getElementById('keyInput').placeholder = '✓ Key saved';
     alert('Connected! Tap SCAN NOW to start.');
@@ -262,22 +288,34 @@ function saveKeyFromSettings() {
   if (v.length > 8) {
     apiKey = v; localStorage.setItem('poly_key', v);
     document.getElementById('badge').className = 'badge live';
-    document.getElementById('badge').textContent = 'LIVE';
+    document.getElementById('badge').textContent = 'KEY';
     document.getElementById('settingsKeyOk').style.display = 'block';
     alert('Connected! Tap SCAN to start scanning.');
   } else { alert('Please paste your full API key first.'); }
 }
 
 async function fetchCandles(ticker) {
-  try {
-    var end = new Date();
-    var start = new Date(); start.setDate(start.getDate() - 50);
-    var fmt = function(d) { return d.toISOString().split('T')[0]; };
-    var url = BASE + '/v2/aggs/ticker/' + ticker + '/range/1/day/' + fmt(start) + '/' + fmt(end) + '?adjusted=true&sort=asc&limit=30&apiKey=' + apiKey;
-    var r = await fetch(url);
-    var d = await r.json();
-    return d.results || [];
-  } catch(e) { return []; }
+  var end = new Date();
+  var start = new Date(); start.setDate(start.getDate() - 50);
+  var fmt = function(d) { return d.toISOString().split('T')[0]; };
+  var url = BASE + '/v2/aggs/ticker/' + ticker + '/range/1/day/' + fmt(start) + '/' + fmt(end) + '?adjusted=true&sort=asc&limit=30&apiKey=' + encodeURIComponent(apiKey);
+  var wait = 2000;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    try {
+      var r = await fetch(url);
+      if (r.status === 429 || r.status >= 500) {
+        var retryAfter = Number(r.headers.get('Retry-After'));
+        var delay = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 30000) : wait;
+        await sleep(delay);
+        wait = Math.min(wait * 2, 30000);
+        continue;
+      }
+      if (!r.ok) return [];
+      var d = await r.json();
+      return d.results || [];
+    } catch(e) { return []; }
+  }
+  return [];
 }
 
 function cDir(b) {
@@ -314,23 +352,19 @@ async function analyze(ticker) {
       return null;
     }
 
-    // During market hours, today's candle is incomplete — drop it for pattern detection
-    // Market hours: Mon-Fri 9:30am-4pm ET
+    // During the regular New York session, today's candle is incomplete.
     var now = new Date();
-    var etOffset = -5; // ET (adjust for daylight saving if needed: -4 for EDT)
-    var etHour = (now.getUTCHours() + etOffset + 24) % 24;
-    var etMin  = now.getUTCMinutes();
-    var day    = now.getUTCDay();
-    var marketOpen  = (etHour > 9 || (etHour === 9 && etMin >= 30));
-    var marketClose = (etHour >= 16);
-    var isWeekday   = (day >= 1 && day <= 5);
-    var marketHours = isWeekday && marketOpen && !marketClose;
+    var marketOpenNow = marketHours(now);
 
     // Use confirmed closed bars for pattern; live bar only for current price
-    var closedBars = marketHours ? bars.slice(0, -1) : bars;
-    var last = bars[bars.length - 1];   // most recent (may be live)
+    var closedBars = marketOpenNow ? bars.slice(0, -1) : bars;
+    var last = bars[bars.length - 1];   // most recent (may be incomplete)
     var prev = closedBars[closedBars.length - 1]; // last confirmed close
     var price = last.c;
+    if (price < PRICE_MIN || price > PRICE_MAX) {
+      scanLog.push({ t: ticker, ok: false, msg: 'price $' + price.toFixed(2) + ' outside $' + PRICE_MIN + '–$' + PRICE_MAX });
+      return null;
+    }
     var chg = Math.round(((last.c - prev.c) / prev.c) * 10000) / 100;
     var vol = last.v || 0;
     var volBars = closedBars.slice(-11).map(function(b){ return b.v || 0; });
@@ -394,13 +428,14 @@ async function runScan() {
   document.getElementById('resultsArea').style.display = 'none';
   document.getElementById('emptyState').style.display = 'none';
   scanLog = [];
-  var list = WATCHLIST.slice().sort(function(){ return Math.random() - 0.5; });
+  var list = WATCHLIST.slice();
   results = [];
   for (var i = 0; i < list.length; i++) {
     document.getElementById('progFill').style.width = Math.round(((i+1)/list.length)*100) + '%';
-    document.getElementById('progLabel').textContent = list[i] + ' · ' + (i+1) + '/' + list.length;
+    document.getElementById('progLabel').textContent = list[i] + ' · ' + (i+1) + '/' + list.length + ' · pacing ' + Math.round(PACE_MS/1000) + 's';
     var sig = await analyze(list[i]);
     if (sig) results.push(sig);
+    if (i + 1 < list.length) await sleep(PACE_MS);
   }
   results.sort(function(a,b){ return b.prob - a.prob; });
   document.getElementById('prog').style.display = 'none';

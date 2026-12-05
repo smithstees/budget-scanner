@@ -86,8 +86,13 @@ class EvidenceTests(unittest.TestCase):
     def test_session_low_uses_new_york_open_in_summer_and_winter(self):
         for now in (NOW,datetime(2026,12,1,16,tzinfo=timezone.utc)):
             start=now.astimezone(trial.ET).replace(hour=9,minute=30,second=0,microsecond=0).timestamp()
-            bars=[dict(t=start-3600,c=5,o=5,h=10,l=1,v=100)]
-            bars += [dict(t=start+i*300,c=4.5,o=4.6,h=5,l=4,v=100) for i in range(25)]
+            # Two prior-session bars with a wild range, then today's session through `now`.
+            bars=[dict(t=start-7200,c=5,o=5,h=9,l=2,v=100),
+                  dict(t=start-3600,c=5,o=5,h=10,l=1,v=100)]
+            i=0
+            while start+i*300 <= now.timestamp():
+                bars.append(dict(t=start+i*300,c=4.05,o=4.0,h=5,l=4,v=100))
+                i+=1
             sig=live.analyze('TEST',bars,5,now=now)
             self.assertIsNotNone(sig)
             self.assertEqual(sig['day_low'],4)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>Real Time Quote Checker</title>
+<title>Quote Checker</title>
 <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet"/>
 <style>
 :root {
@@ -215,8 +215,8 @@ body { min-height: 100vh; }
       </svg>
     </div>
     <div class="title-block">
-      <h1>REAL TIME QUOTE CHECKER</h1>
-      <p>Live data · 3-4 week expiry · Enter / Caution / Skip</p>
+      <h1>QUOTE CHECKER</h1>
+      <p>Delayed free data · whole contract +50% / −60% · Enter only with a real bid and ask</p>
     </div>
     <a href="index.html" class="nav-link">← Scanner</a>
   </div>
@@ -243,10 +243,10 @@ body { min-height: 100vh; }
       <button class="dir-btn put"  id="btnPut"  onclick="setDirection('put')">↓ PUT — Betting it goes down</button>
     </div>
     <div class="key-row">
-      <input class="key-input" id="apiKey" type="password" placeholder="Polygon.io API key (saved automatically)"/>
+      <input class="key-input" id="apiKey" type="password" placeholder="Polygon.io API key (saved in this browser)"/>
       <button class="btn-sm" onclick="saveKey()">Connect</button>
     </div>
-    <div class="connected-tag" id="connectedTag">✓ Connected to Polygon.io live data</div>
+    <div class="connected-tag" id="connectedTag">Key saved in this browser. Free Polygon data is delayed, not a broker quote.</div>
   </div>
 
   <!-- RESULTS -->
@@ -262,7 +262,7 @@ body { min-height: 100vh; }
   </div>
 
   <div class="footer">
-    NOT FINANCIAL ADVICE · Real time data from Polygon.io · Always verify in Robinhood before trading · Options involve significant risk · Never risk more than you can afford to lose
+    NOT FINANCIAL ADVICE · Free Polygon data is delayed and is not a live broker quote · Verify the bid and ask before any trade · Options can expire worthless
   </div>
 </div>
 
@@ -289,7 +289,7 @@ function saveKey() {
     apiKey = v;
     localStorage.setItem('poly_key', v);
     document.getElementById('connectedTag').style.display = 'block';
-    toast('Connected to Polygon.io');
+    toast('Key saved in this browser');
   }
 }
 
@@ -300,9 +300,23 @@ function setDirection(d) {
 }
 
 // ── FETCH HELPERS ──
+function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
 async function get(url) {
-  const res = await fetch(url);
-  return res.json();
+  let wait = 1000;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(url);
+    if (res.status === 429 || res.status >= 500) {
+      const retryAfter = Number(res.headers.get('Retry-After'));
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 30000) : wait;
+      await sleep(delay);
+      wait = Math.min(wait * 2, 30000);
+      continue;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+  throw new Error('Rate limited');
 }
 
 async function fetchSnapshot(ticker) {
@@ -382,16 +396,16 @@ async function checkTicker() {
   document.getElementById('output').innerHTML = `
     <div class="loading-wrap">
       <div class="spinner"></div>
-      <div class="loading-label">Pulling live data for ${ticker}…</div>
+      <div class="loading-label">Pulling delayed data for ${ticker}…</div>
     </div>`;
 
   try {
     // Fetch in parallel
-    const [snap, bars, avgVol] = await Promise.all([
-      fetchSnapshot(ticker),
-      fetchCandles(ticker),
-      fetchVolumeAvg(ticker)
-    ]);
+    const snap = await fetchSnapshot(ticker);
+    await sleep(1000);
+    const bars = await fetchCandles(ticker);
+    await sleep(1000);
+    const avgVol = await fetchVolumeAvg(ticker);
 
     if (!snap) {
       document.getElementById('output').innerHTML =
@@ -439,14 +453,22 @@ async function checkTicker() {
 
     let iv        = null, oi = null, ask = null, bid = null, expiry = null, actualStrike = targetStrike;
     let spreadPct = null;
+    let hasQuote  = false;
     if (opt) {
       iv           = opt.implied_volatility ? Math.round(opt.implied_volatility * 100) : null;
       oi           = opt.open_interest || null;
-      ask          = opt.day?.close || null;
-      bid          = opt.day?.open  || null;
+      const quote  = opt.last_quote || opt.lastQuote || {};
+      const quoteBid = Number(quote.bid);
+      const quoteAsk = Number(quote.ask);
       expiry       = opt.details?.expiration_date || null;
       actualStrike = opt.details?.strike_price    || targetStrike;
-      if (bid && ask && ask > 0) spreadPct = Math.round(((ask - bid) / ask) * 100);
+      // Day open/close are not a bid and ask. Without last_quote there is no quote.
+      if (Number.isFinite(quoteBid) && Number.isFinite(quoteAsk) && quoteAsk > 0 && quoteBid >= 0 && quoteBid <= quoteAsk) {
+        bid = quoteBid;
+        ask = quoteAsk;
+        hasQuote = true;
+        spreadPct = Math.round(((ask - bid) / ask) * 100);
+      }
     }
 
     // ── VERDICT LOGIC ──
@@ -457,15 +479,16 @@ async function checkTicker() {
     const goodVol    = relVol >= 1.0;
     const goodOI     = Number.isFinite(oi) && oi >= 100;
     const goodIV     = Number.isFinite(iv) && iv > 0 && iv <= 60;
-    const goodSpread = Number.isFinite(spreadPct) && spreadPct > 0 && spreadPct <= 15;
-    const goodPrice  = price <= 15;
-    const goodAsk    = Number.isFinite(ask) && ask > 0 && ask <= 0.20;
+    const goodSpread = hasQuote && Number.isFinite(spreadPct) && spreadPct >= 0 && spreadPct <= 15;
+    const goodPrice  = price >= 2 && price <= 15;
+    const goodAsk    = Number.isFinite(ask) && ask > 0 && ask <= 0.30;
 
     if (trendMatch)  reasons.push('3-candle trend confirmed');
     if (goodVol)     reasons.push(`volume ${relVol.toFixed(1)}x average`);
     if (goodOI && oi)reasons.push(`open interest ${oi}`);
 
-    if (!goodAsk) warnings.push('missing or over-budget ask');
+    if (!hasQuote) warnings.unshift('no live quote');
+    else if (!goodAsk) warnings.push('ask above the $30 budget');
     if (!goodOI) warnings.push('missing or insufficient open interest');
     if (!goodSpread) warnings.push('missing or wide spread');
     if (!goodIV) warnings.push('missing or high implied volatility');
@@ -474,11 +497,13 @@ async function checkTicker() {
     if (!goodIV && iv) warnings.push(`IV ${iv}% is high — options expensive`);
     if (!goodSpread && spreadPct) warnings.push(`wide spread (${spreadPct}%) — hard to exit`);
     if (!goodOI && oi) warnings.push(`low open interest (${oi})`);
-    if (!goodPrice)  warnings.push(`stock over $15`);
+    if (!goodPrice)  warnings.push('stock outside $2–$15');
 
     const greenCount = [trendMatch, goodVol, goodOI, goodIV, goodSpread, goodPrice, goodAsk].filter(Boolean).length;
 
-    if (greenCount >= 5 && trendMatch && goodAsk && goodSpread && goodOI && warnings.length === 0) {
+    if (!hasQuote) {
+      verdict = 'skip';
+    } else if (greenCount >= 5 && trendMatch && goodAsk && goodSpread && goodOI && warnings.length === 0) {
       verdict = 'enter';
     } else if (greenCount >= 3 && trendMatch) {
       verdict = 'caution';
@@ -494,10 +519,7 @@ async function checkTicker() {
     const v = verdictLabels[verdict];
 
     // ── PROFIT CALC ──
-    const contracts = ask > 0 ? Math.max(0, Math.floor(20 / (ask * 100))) : 0;
-    const cost      = ask ? (contracts * ask * 100) : 20;
-    const target50  = cost * 1.5;
-    const stop50    = cost * 0.5;
+    // Whole-contract +50% / -60%, matching the paper trial. The calculator below uses the same percents.
 
     // ── RENDER ──
     const candleHTML = candleData.map(c => {
@@ -541,7 +563,7 @@ async function checkTicker() {
         <div class="stat">
           <div class="stat-val">${price <= 15 ? '<span class="g">$' + price.toFixed(2) + '</span>' : '<span class="r">$' + price.toFixed(2) + '</span>'}</div>
           <div class="stat-lbl">Current price</div>
-          <div class="stat-sub">${price <= 15 ? 'Under $15 ✓' : 'Over $15 ✗'}</div>
+          <div class="stat-sub">${price >= 2 && price <= 15 ? '$2–$15 ✓' : 'Outside $2–$15 ✗'}</div>
         </div>
         <div class="stat">
           <div class="stat-val ${chgColor}">${chgStr}</div>
@@ -585,8 +607,8 @@ async function checkTicker() {
           ${oi ? checkMark(goodOI, oi.toLocaleString() + ' contracts') : '<span class="detail-value a">— not available</span>'}
         </div>
         <div class="detail-row">
-          <span class="detail-label">IV rank</span>
-          ${iv ? warnMark(goodIV, iv + '% ' + (goodIV ? '(reasonable)' : '(expensive)')) : '<span class="detail-value a">— not available</span>'}
+          <span class="detail-label">Implied volatility (not a rank)</span>
+          ${iv ? warnMark(goodIV, iv + '% ' + (goodIV ? '(under 60%)' : '(above 60%)')) : '<span class="detail-value a">— not available</span>'}
         </div>
         <div class="detail-row">
           <span class="detail-label">Bid/ask spread</span>
@@ -612,8 +634,8 @@ async function checkTicker() {
             <div class="contract-item-val">${expiry || 'check app'}</div>
           </div>
           <div class="contract-item">
-            <div class="contract-item-label">ASK PRICE</div>
-            <div class="contract-item-val ${ask && ask <= 0.20 ? 'g' : 'r'}">${ask ? '$' + ask.toFixed(2) : '—'}</div>
+          <div class="contract-item-label">ASK (QUOTE)</div>
+          <div class="contract-item-val ${ask && ask <= 0.30 ? 'g' : 'r'}">${hasQuote ? '$' + ask.toFixed(2) : 'no live quote'}</div>
           </div>
           <div class="contract-item">
             <div class="contract-item-label">OPEN INTEREST</div>
@@ -624,7 +646,7 @@ async function checkTicker() {
       <div class="detail-card">
         <div class="detail-row">
           <span class="detail-label">Options data</span>
-          <span class="detail-value a">No 3-4 week contracts found — check Robinhood manually for ${direction.toUpperCase()} near $${targetStrike.toFixed(2)}</span>
+          <span class="detail-value a">No quoted contract returned, so this page will not say Enter. Check the broker for a ${direction.toUpperCase()} near $${targetStrike.toFixed(2)}.</span>
         </div>
       </div>`}
 
@@ -637,7 +659,7 @@ async function checkTicker() {
         </div>
         <div class="calc-row">
           <span class="calc-label">Ask price ($)</span>
-          <input class="calc-input" id="askInput" type="number" value="${ask ? ask.toFixed(2) : '0.15'}" step="0.01" min="0.01" oninput="recalc()"/>
+          <input class="calc-input" id="askInput" type="number" value="${hasQuote ? ask.toFixed(2) : ''}" step="0.01" min="0.01" placeholder="no live quote" oninput="recalc()"/>
         </div>
         <div class="calc-result" id="calcResult"></div>
       </div>
@@ -668,7 +690,7 @@ function recalc() {
   const contracts = costPer > 0 && budget > 0 ? Math.max(0, Math.floor(budget / costPer)) : 0;
   const totalCost = contracts * costPer;
   const target    = totalCost * 1.5;
-  const stop      = totalCost * 0.5;
+  const stop      = totalCost * 0.4;
   const profit    = target - totalCost;
   const loss      = totalCost - stop;
 
@@ -685,7 +707,7 @@ function recalc() {
     </div>
     <div class="calc-res-item">
       <div class="calc-res-val r">-$${loss.toFixed(0)}</div>
-      <div class="calc-res-lbl">loss at -50% stop</div>
+      <div class="calc-res-lbl">loss at -60% stop</div>
     </div>`;
 }
 

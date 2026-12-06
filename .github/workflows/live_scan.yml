@@ -1,9 +1,14 @@
 name: Live Options Scanner
 
-# Twice daily during market hours + on-demand.
-# 10:15 AM ET and 2:15 PM ET on weekdays. Uses Yahoo Finance (no API key).
+# 10:15 and 14:15 America/New_York on weekdays, in both EST and EDT.
+# GitHub cron is UTC and can arrive late. live_scanner.py skips a scheduled
+# run that lands outside 10:00–11:10 or 14:00–15:10 ET, and it never signals
+# outside the regular session (9:30–16:00 ET). A manual run still scans during
+# that session. Yahoo bars are about 15 minutes delayed.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '15 14,15,18,19 * * 1-5'
 
 concurrency:
   group: scanner-data-writes
@@ -26,6 +31,7 @@ jobs:
       - name: Run live scanner
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          LIVE_SCAN_SCHEDULED: ${{ github.event_name == 'schedule' && '1' || '0' }}
         run: python live_scanner.py
 
       - name: Commit signal log
@@ -39,4 +45,3 @@ jobs:
             git pull --rebase origin main
             git push
           fi
-

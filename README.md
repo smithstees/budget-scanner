@@ -44,6 +44,7 @@ Apps Script appends buy and sell events; do not sum both as independent trades.
 ```sh
 python -m unittest discover -s tests -v
 node tests/test_trade_logger.js
+node tests/test_rsi.js
 python tests/check_scripts.py
 python backtest_review.py
 ```
@@ -77,9 +78,36 @@ The GitHub **Scanner evidence review** workflow is on-demand and uploads artifac
 it does not schedule itself. Public market quote observations and the aggregate report are committed on main
 so later manual reviews reuse them. Per-signal review details are also retained
 as downloadable artifacts. These contain scanner market data, not your private journal. It does not publish private
-trades. Existing scanner workflows remain on-demand. Browser-only scans continue to
-use stock data and are explicitly labeled unverified research; they do not have the
-Python contract/earnings checks.
+trades. The nightly, chatty, and wheel workflows stay manual. The live scanner is
+scheduled twice on weekdays, at 10:15 and 14:15 New York time. GitHub’s clock is
+UTC, so the workflow fires the matching hour for both standard time and daylight
+saving time, and `live_scanner.py` ignores a scheduled run that lands outside
+those two windows. It also ignores anything outside 9:30–16:00 New York time.
+A manual live run still scans during that session. Yahoo’s 5-minute bars are
+about 15 minutes delayed, and a bar older than 30 minutes is not a signal.
+Browser-only scans use stock data and are explicitly labeled unverified research;
+they do not have the Python contract or earnings checks.
+
+Phone alerts sell the **whole contract** at +50% or −60% from the entry. That is
+the same percent rule as the paper trial’s 1.5× target and 0.4× stop. One
+contract is the full exit. The same ticker, strike, and expiry is not texted
+again on the same New York day, and a long option whose ask is above $0.30
+($30 a contract) is not texted.
+
+The wheel locks strike × 100 as collateral. The default cap is $250
+(`WHEEL_MAX_COLLATERAL`, sized for `ACCOUNT_SIZE`) so a secured put fits a small
+account. Most of the watchlist costs more than that. Raise the variable if the
+account is larger. The browser wheel premium is an estimate from stock
+volatility, not a quoted bid.
+
+`index.html` is the scanner people open. GitHub Pages publishes the repository
+root, so that file is the site. `app.html` and `docs/index.html` only redirect
+to it. Edit `index.html`, not the redirects.
+
+API keys for the quote checker and the daily-candle page stay in this browser
+under the name `poly_key`. Nothing in this change renames or moves that key.
+The key is still readable by any script on this site, so don’t enter it on a
+shared computer.
 
 ## Before describing a strategy as a winner
 

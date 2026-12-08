@@ -1,18 +1,18 @@
 {
-  "as_of": "2026-12-06T18:58:31.384949+00:00",
+  "as_of": "2026-12-08T03:12:45.886296+00:00",
   "paper_only": true,
   "diagnostic_only": true,
   "ticker": "SOFI",
   "stock_bars": 157,
-  "last_stock_bar": 1796418000,
+  "last_stock_bar": 1796677200,
   "earnings_available": false,
   "realized_volatility_available": true,
   "regime_available": true,
   "option_chain": {
     "status": "received",
-    "contracts": 478,
+    "contracts": 480,
     "fresh_quotes": 0,
-    "missing_quote_timestamps": 478
+    "missing_quote_timestamps": 480
   },
   "transport": {
     "success": 4,

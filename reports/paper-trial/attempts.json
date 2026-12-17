@@ -328,5 +328,31 @@
   {
     "as_of": "2026-12-16T21:56:31.411592+00:00",
     "status": "outside_market_window"
+  },
+  {
+    "as_of": "2026-12-17T18:39:55.086485+00:00",
+    "status": "partial_data",
+    "diagnostics": {
+      "stocks_checked": 41,
+      "stock_data_missing": 30,
+      "quality_rejections": {
+        "Earnings calendar unavailable": 1,
+        "Elevated realized-volatility rank": 1,
+        "Option-chain request failed": 1
+      },
+      "eligible_this_run": 0,
+      "transport": {
+        "success": 42,
+        "http_404": 1,
+        "http_401": 1,
+        "network_error": 3
+      },
+      "option_chains": {
+        "SPWR": {
+          "status": "request_failed"
+        }
+      }
+    },
+    "qualifying_signals": 0
   }
 ]

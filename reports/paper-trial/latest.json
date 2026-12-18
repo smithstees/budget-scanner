@@ -1,7 +1,7 @@
 {
   "trial_id": "budget-options-50-v1",
   "paper_only": true,
-  "as_of": "2026-12-17T18:39:55.086485+00:00",
+  "as_of": "2026-12-18T18:25:02.860981+00:00",
   "status": "collecting",
   "rules": {
     "target_signals": 50,
@@ -34,24 +34,14 @@
   "descriptive_by_direction": {},
   "diagnostics": {
     "stocks_checked": 41,
-    "stock_data_missing": 30,
-    "quality_rejections": {
-      "Earnings calendar unavailable": 1,
-      "Elevated realized-volatility rank": 1,
-      "Option-chain request failed": 1
-    },
+    "stock_data_missing": 27,
+    "quality_rejections": {},
     "eligible_this_run": 0,
     "transport": {
-      "success": 42,
-      "http_404": 1,
-      "http_401": 1,
-      "network_error": 3
+      "success": 41,
+      "http_404": 1
     },
-    "option_chains": {
-      "SPWR": {
-        "status": "request_failed"
-      }
-    }
+    "option_chains": {}
   },
   "conclusion": "INSUFFICIENT_EVIDENCE",
   "limitations": [

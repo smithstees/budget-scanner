@@ -378,5 +378,9 @@
   {
     "as_of": "2026-12-18T22:27:40.156467+00:00",
     "status": "outside_market_window"
+  },
+  {
+    "as_of": "2026-12-21T21:51:46.577690+00:00",
+    "status": "outside_market_window"
   }
 ]

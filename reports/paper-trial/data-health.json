@@ -1,10 +1,10 @@
 {
-  "as_of": "2026-12-21T21:51:46.633585+00:00",
+  "as_of": "2026-12-22T20:02:13.732251+00:00",
   "paper_only": true,
   "diagnostic_only": true,
   "ticker": "SOFI",
-  "stock_bars": 157,
-  "last_stock_bar": 1797886800,
+  "stock_bars": 146,
+  "last_stock_bar": 1797969732,
   "earnings_available": false,
   "realized_volatility_available": true,
   "regime_available": true,
@@ -12,8 +12,9 @@
     "status": "request_failed"
   },
   "transport": {
-    "success": 3,
+    "success": 2,
     "http_401": 1,
+    "cache_hit": 1,
     "network_error": 3
   },
   "note": "Not a signal or fill. Outside-hours data cannot establish intraday usability."

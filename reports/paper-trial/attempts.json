@@ -402,5 +402,21 @@
   {
     "as_of": "2026-12-23T00:47:35.280611+00:00",
     "status": "outside_market_window"
+  },
+  {
+    "as_of": "2026-12-23T19:42:50.499668+00:00",
+    "status": "partial_data",
+    "diagnostics": {
+      "stocks_checked": 41,
+      "stock_data_missing": 17,
+      "quality_rejections": {},
+      "eligible_this_run": 0,
+      "transport": {
+        "success": 41,
+        "http_404": 1
+      },
+      "option_chains": {}
+    },
+    "qualifying_signals": 0
   }
 ]

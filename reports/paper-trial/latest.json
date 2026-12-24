@@ -1,7 +1,7 @@
 {
   "trial_id": "budget-options-50-v1",
   "paper_only": true,
-  "as_of": "2026-12-23T19:42:50.499668+00:00",
+  "as_of": "2026-12-24T19:40:52.497255+00:00",
   "status": "collecting",
   "rules": {
     "target_signals": 50,
@@ -34,7 +34,7 @@
   "descriptive_by_direction": {},
   "diagnostics": {
     "stocks_checked": 41,
-    "stock_data_missing": 17,
+    "stock_data_missing": 41,
     "quality_rejections": {},
     "eligible_this_run": 0,
     "transport": {

@@ -1,7 +1,7 @@
 {
   "trial_id": "budget-options-50-v1",
   "paper_only": true,
-  "as_of": "2026-12-24T19:40:52.497255+00:00",
+  "as_of": "2026-12-25T19:28:15.519713+00:00",
   "status": "collecting",
   "rules": {
     "target_signals": 50,

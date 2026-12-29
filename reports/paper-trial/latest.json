@@ -1,8 +1,8 @@
 {
   "trial_id": "budget-options-50-v1",
   "paper_only": true,
-  "as_of": "2026-12-25T19:28:15.519713+00:00",
-  "status": "collecting",
+  "as_of": "2026-12-29T20:58:13.769976+00:00",
+  "status": "finished",
   "rules": {
     "target_signals": 50,
     "starting_cash": 200.0,
@@ -29,18 +29,15 @@
   "simulated_cash": 200.0,
   "current_observed_equity": 200.0,
   "max_observed_drawdown": 0.0,
-  "stop_reason": null,
+  "stop_reason": "60-day collection deadline reached",
   "skipped_reasons": {},
   "descriptive_by_direction": {},
   "diagnostics": {
-    "stocks_checked": 41,
-    "stock_data_missing": 41,
+    "stocks_checked": 0,
+    "stock_data_missing": 0,
     "quality_rejections": {},
     "eligible_this_run": 0,
-    "transport": {
-      "success": 41,
-      "http_404": 1
-    },
+    "transport": {},
     "option_chains": {}
   },
   "conclusion": "INSUFFICIENT_EVIDENCE",

@@ -505,5 +505,9 @@
       "eligible_this_run": 0
     },
     "qualifying_signals": 0
+  },
+  {
+    "as_of": "2027-01-01T01:41:38.316651+00:00",
+    "status": "outside_market_window"
   }
 ]
